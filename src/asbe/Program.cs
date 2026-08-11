@@ -62,7 +62,7 @@ foreach (var t in asbe.Topics)
         log.LogWarning("Skipping topic entry with no Name");
         continue;
     }
-    var subs = new Dictionary<string, SubscriptionOptions>(StringComparer.Ordinal);
+    var subs = new Dictionary<string, SubscriptionOptions>(EntityNames.Comparer);
     foreach (var s in t.Subscriptions)
     {
         if (string.IsNullOrWhiteSpace(s.Name))

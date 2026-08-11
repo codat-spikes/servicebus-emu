@@ -21,15 +21,20 @@ sealed class QueueStore : IDisposable
     private readonly Action<string, InMemoryQueue> _onQueueCreated;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger<QueueStore> _logger;
-    private readonly ConcurrentDictionary<string, InMemoryQueue> _queues = new();
-    private readonly ConcurrentDictionary<string, Topic> _topics = new();
+    private readonly ConcurrentDictionary<string, InMemoryQueue> _queues = new(EntityNames.Comparer);
+    private readonly ConcurrentDictionary<string, Topic> _topics = new(EntityNames.Comparer);
 
     public QueueStore(
         IReadOnlyDictionary<string, QueueOptions> configured,
         Action<string, InMemoryQueue> onQueueCreated,
         ILoggerFactory? loggerFactory = null)
     {
-        _configured = configured;
+        // Re-keyed rather than used as passed: callers build this with whatever comparer they
+        // like, and an auto-created queue must still pick up its declared options when the
+        // attach address differs in case from the declaration.
+        var configuredByName = new Dictionary<string, QueueOptions>(EntityNames.Comparer);
+        foreach (var (name, options) in configured) configuredByName[NormalizeName(name)] = options;
+        _configured = configuredByName;
         _onQueueCreated = onQueueCreated;
         _loggerFactory = loggerFactory ?? NullLoggerFactory.Instance;
         _logger = _loggerFactory.CreateLogger<QueueStore>();
@@ -68,9 +73,9 @@ sealed class QueueStore : IDisposable
     // queue if it isn't already declared.
     public EndpointResolution ResolveAmqpAddress(string address)
     {
-        var trimmed = address.TrimStart('/');
+        var trimmed = NormalizeName(address);
 
-        var subIndex = trimmed.IndexOf(SubscriptionsSegment, StringComparison.Ordinal);
+        var subIndex = trimmed.IndexOf(SubscriptionsSegment, EntityNames.Comparison);
         if (subIndex >= 0)
         {
             var topicName = trimmed[..subIndex];
@@ -88,18 +93,19 @@ sealed class QueueStore : IDisposable
             if (!topic.TryGetSubscription(subName, out var subQueue))
                 return EndpointResolution.OfError(new Error(ErrorCode.NotFound) { Description = $"Subscription '{subName}' does not exist on topic '{topicName}'." });
 
-            return suffix switch
-            {
-                "" or ManagementSuffix => EndpointResolution.OfQueue(subQueue),
-                DeadLetterSuffix => EndpointResolution.OfQueue(subQueue.DeadLetter),
-                _ => EndpointResolution.OfError(new Error(ErrorCode.InvalidField) { Description = $"Unknown subscription sub-address '{suffix}'." }),
-            };
+            // Not a switch: these have to compare case-insensitively too, because the suffix
+            // casing is the client's choice (the Azure SDK sends `/$deadletterqueue`).
+            if (suffix.Length == 0 || suffix.Equals(ManagementSuffix, EntityNames.Comparison))
+                return EndpointResolution.OfQueue(subQueue);
+            if (suffix.Equals(DeadLetterSuffix, EntityNames.Comparison))
+                return EndpointResolution.OfQueue(subQueue.DeadLetter);
+            return EndpointResolution.OfError(new Error(ErrorCode.InvalidField) { Description = $"Unknown subscription sub-address '{suffix}'." });
         }
 
         if (_topics.TryGetValue(trimmed, out var topicAtRoot))
             return EndpointResolution.OfTopic(topicAtRoot);
 
-        if (trimmed.EndsWith(DeadLetterSuffix, StringComparison.Ordinal))
+        if (trimmed.EndsWith(DeadLetterSuffix, EntityNames.Comparison))
             return EndpointResolution.OfQueue(GetOrCreateQueue(trimmed[..^DeadLetterSuffix.Length]).DeadLetter);
         return EndpointResolution.OfQueue(GetOrCreateQueue(trimmed));
     }
@@ -117,7 +123,7 @@ sealed class QueueStore : IDisposable
         var key = NormalizeName(name);
         var queue = new InMemoryQueue(options, _loggerFactory, ResolveForward);
         if (!_queues.TryAdd(key, queue))
-            throw new InvalidOperationException($"Queue '{name}' already exists.");
+            throw new InvalidOperationException($"Queue '{name}' already exists (entity names are case-insensitive).");
         _onQueueCreated(key, queue);
         _logger.LogInformation("Created queue '{Queue}' lockDuration={LockDuration} maxDeliveryCount={MaxDeliveryCount}",
             key, options.LockDuration, options.MaxDeliveryCount);
@@ -136,7 +142,7 @@ sealed class QueueStore : IDisposable
         var key = NormalizeName(name);
         var topic = new Topic(key, options, _loggerFactory, ResolveForward);
         if (!_topics.TryAdd(key, topic))
-            throw new InvalidOperationException($"Topic '{name}' already exists.");
+            throw new InvalidOperationException($"Topic '{name}' already exists (entity names are case-insensitive).");
         _logger.LogInformation("Created topic '{Topic}' subscriptions={Count}", key, topic.Subscriptions.Count);
         foreach (var (subName, subQueue) in topic.Subscriptions)
             _logger.LogInformation("  └─ subscription '{Subscription}' on topic '{Topic}'", subName, key);
