@@ -106,13 +106,21 @@ public sealed class TimingTests
         await using var fx = await TestQueue.CreateAsync(transport, TestData.DefaultOptions, ct);
 
         await using var sender = fx.Client.CreateSender(fx.Name);
-        var enqueueAt = DateTimeOffset.UtcNow.AddSeconds(4);
+        await using var receiver = fx.Client.CreateReceiver(fx.Name);
+
+        var enqueueAt = DateTimeOffset.UtcNow.AddSeconds(6);
         var seq = await sender.ScheduleMessageAsync(new ServiceBusMessage("scheduled-payload"), enqueueAt, ct);
         Assert.True(seq > 0);
 
-        await using var receiver = fx.Client.CreateReceiver(fx.Name);
+        // Window derived from the clock rather than a fixed 2s: CreateSender/CreateReceiver attach
+        // their AMQP links lazily, so the schedule call above can absorb seconds of setup on a busy
+        // machine. A fixed window measured from before that setup could still be open when the
+        // message legitimately arrived, failing the assertion below for a delivery that was on time.
+        var window = enqueueAt - DateTimeOffset.UtcNow - TimeSpan.FromSeconds(1);
+        Assert.True(window > TimeSpan.Zero, $"scheduling consumed the whole {enqueueAt:O} delay; nothing left to assert over.");
+
         // Should not be delivered yet.
-        var early = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(2), ct);
+        var early = await receiver.ReceiveMessageAsync(window, ct);
         Assert.Null(early);
 
         var late = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(10), ct);
