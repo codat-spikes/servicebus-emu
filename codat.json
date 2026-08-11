@@ -1,0 +1,14 @@
+{
+  "owner": {
+    "team": "Athena",
+    "group": "Platform"
+  },
+  "slackChannels": {
+    "engineering": "#team-tech-athena",
+    "notifications": [
+      {
+        "channel": "#team-tech-athena-notifications"
+      }
+    ]
+  }
+}

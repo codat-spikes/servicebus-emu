@@ -1,0 +1,85 @@
+trigger:
+  branches:
+    include:
+      - main
+
+pr:
+  branches:
+    include:
+      - main
+
+name: $(Date:yyyy.M.dd).$(Rev:r)
+
+# Same pool as infrastructure-docker's base-images pipeline, which also builds and pushes images to
+# codatintgregistry. Deliberately not the managed devops pool that most service repos use: theirs
+# carries a `CustomCapabilities -equals $(Build.Repository.Name)` demand that no agent satisfies for
+# a repo that has never been onboarded to it.
+pool: codat-intg-buildagentlinux-uksouth
+
+resources:
+  repositories:
+    - repository: templates
+      type: git
+      name: Codat/YAMLBuildTemplates
+
+variables:
+  # Supplies AzureConnection, ContainerRegistryName (codatintgregistry) and
+  # ImageTag ($(BranchId)$(Build.BuildNumber) — unprefixed on main, branch-prefixed elsewhere).
+  - template: Variables/environment.yaml@templates
+    parameters:
+      EnvName: integration
+
+stages:
+  - stage: build
+    displayName: Build, test and publish
+    jobs:
+      - job: build
+        displayName: Build and publish image
+        steps:
+          - checkout: self
+
+          # No global.json in this repo and every project targets net10.0, so pin the SDK here
+          # rather than relying on whatever the agent image happens to ship.
+          - task: UseDotNet@2
+            displayName: Install .NET 10 SDK
+            inputs:
+              packageType: sdk
+              version: '10.0.x'
+
+          - script: dotnet build asbe.slnx --configuration Release
+            displayName: Build
+
+          # xunit v3 runs on Microsoft Testing Platform, which `dotnet test` cannot host (it fails
+          # with a missing testhost.dll) — the test project is an executable and is run directly.
+          # --no-ansi/--no-progress keep the output plain so it survives log capture.
+          #
+          # The Azure-transport half of the suite skips itself when tests/asbe.Tests/appsettings.test.json
+          # is absent, so CI exercises the in-process server only and needs no Service Bus namespace.
+          - script: dotnet run --project tests/asbe.Tests/asbe.Tests.csproj --configuration Release --no-build -- --no-ansi --no-progress
+            displayName: Test
+
+          # PR validation: build the image without a registry so it lands in the local daemon only.
+          # Catches container-build breakage (chiseled base, non-root user, entrypoint) without
+          # publishing anything from an unmerged branch.
+          - script: dotnet publish src/asbe/asbe.csproj -t:PublishContainer --configuration Release --no-build
+            displayName: Build image (no push)
+            condition: and(succeeded(), ne(variables['Build.SourceBranch'], 'refs/heads/main'))
+
+          - task: AzureCLI@2
+            displayName: Publish image to $(ContainerRegistryName)
+            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+            inputs:
+              azureSubscription: ${{ variables.AzureConnection }}
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+                az acr login -n "$(ContainerRegistryName)"
+                # ContainerImageTags takes a semicolon-separated list; the nested quotes stop the
+                # shell and MSBuild from splitting it into separate properties.
+                dotnet publish src/asbe/asbe.csproj -t:PublishContainer \
+                  --configuration Release \
+                  --no-build \
+                  -p:ContainerRegistry="$(ContainerRegistryName).azurecr.io" \
+                  -p:ContainerImageTags='"$(ImageTag);latest"'
+              workingDirectory: $(Build.SourcesDirectory)
