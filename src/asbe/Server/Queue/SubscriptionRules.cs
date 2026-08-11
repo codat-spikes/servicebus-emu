@@ -51,7 +51,7 @@ sealed class SubscriptionRules
         lock (_gate)
         {
             for (int i = 0; i < _rules.Count; i++)
-                if (string.Equals(_rules[i].Name, name, StringComparison.Ordinal))
+                if (string.Equals(_rules[i].Name, name, EntityNames.Comparison))
                     return AddResult.Conflict;
             _rules.Add(new NamedRule(name, filter, action, DateTime.UtcNow));
             return AddResult.Added;
@@ -64,7 +64,7 @@ sealed class SubscriptionRules
         {
             for (int i = 0; i < _rules.Count; i++)
             {
-                if (string.Equals(_rules[i].Name, name, StringComparison.Ordinal))
+                if (string.Equals(_rules[i].Name, name, EntityNames.Comparison))
                 {
                     _rules.RemoveAt(i);
                     return true;

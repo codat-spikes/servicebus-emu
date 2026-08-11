@@ -36,8 +36,8 @@ sealed class Topic : IDisposable
         Name = name;
         Options = options;
         _logger = loggerFactory.CreateLogger<Topic>();
-        _subscriptions = new Dictionary<string, InMemoryQueue>(options.Subscriptions.Count, StringComparer.Ordinal);
-        _subscriptionRules = new Dictionary<string, SubscriptionRules>(options.Subscriptions.Count, StringComparer.Ordinal);
+        _subscriptions = new Dictionary<string, InMemoryQueue>(options.Subscriptions.Count, EntityNames.Comparer);
+        _subscriptionRules = new Dictionary<string, SubscriptionRules>(options.Subscriptions.Count, EntityNames.Comparer);
         foreach (var (subName, subOptions) in options.Subscriptions)
         {
             _subscriptions[subName] = new InMemoryQueue(subOptions.Queue, loggerFactory, forwardResolver);
